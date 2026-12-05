@@ -6,6 +6,9 @@ name: build-app
 # Логи сборки публичны — секреты в них маскируются.
 
 on:
+  push:
+    branches: [main]
+    paths: [build-request.json]
   workflow_dispatch:
     inputs:
       ref:
@@ -35,12 +38,23 @@ jobs:
       n: ${{ steps.num.outputs.n }}
       sha: ${{ steps.num.outputs.sha }}
     steps:
+      - name: Read requested source revision
+        if: github.event_name == 'push'
+        id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/contents/build-request.json?ref=$GITHUB_SHA"
+          gh api -H 'Accept: application/vnd.github.raw+json' "$endpoint" > "$RUNNER_TEMP/build-request.json"
+          ref=$(jq -er '.source | select(test("^[a-f0-9]{40}$"))' "$RUNNER_TEMP/build-request.json")
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       - name: Source (private kvilios/navigator)
         uses: actions/checkout@v4
         with:
           repository: kvilios/navigator
           token: ${{ secrets.NAVIGATOR_TOKEN }}
-          ref: ${{ inputs.ref }}
+          ref: ${{ steps.request.outputs.ref || inputs.ref }}
 
       - name: Build number (продолжаем нумерацию из manifest.json)
         id: num
@@ -143,7 +157,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build APK
-        run: ./gradlew assembleDebug --stacktrace
+        run: ./gradlew testDebugUnitTest assembleDebug --stacktrace
 
       - name: Rename APK
         run: |
