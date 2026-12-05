@@ -1,0 +1,103 @@
+name: Correct a street recording
+on:
+  push:
+    branches: [main]
+    paths: [voice-request.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: street-recording-correction
+  cancel-in-progress: false
+
+jobs:
+  recording:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: request
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          ref: voice-names
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          path: pack
+      - id: phrase
+        working-directory: source
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          req = json.loads(Path("../request/voice-request.json").read_text())
+          key, rev = req["phrase"], req["revision"]
+          assert re.fullmatch(r"nm_[0-9a-f]{10}", key)
+          assert key in json.loads(Path("tools/voice/names.json").read_text())["phrases"]
+          assert type(rev) is int and 0 < rev < 100000
+          clip = f"corrections/{key}-v{rev}.mp3"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              print(f"id={key}\nclip={clip}\nneeded={int(not (Path('../pack') / clip).exists())}", file=f)
+          PY
+      - if: steps.phrase.outputs.needed == '1'
+        working-directory: source
+        env:
+          GEN_API_KEY: ${{ secrets.GEN_API_KEY }}
+          PHRASE: ${{ steps.phrase.outputs.id }}
+          CLIP: ${{ steps.phrase.outputs.clip }}
+        run: |
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          python3 tools/gen_assets.py names "$PHRASE"
+          ffmpeg -v error -xerror -i "out/gen/voice/$PHRASE.mp3" -f null -
+          install -D "out/gen/voice/$PHRASE.mp3" "../pack/$CLIP"
+      - name: Replace the phrase in the existing pack
+        if: steps.phrase.outputs.needed == '1'
+        working-directory: pack
+        env:
+          PHRASE: ${{ steps.phrase.outputs.id }}
+          CLIP: ${{ steps.phrase.outputs.clip }}
+        run: |
+          python3 - <<'PY'
+          from datetime import date
+          import json, os
+          from pathlib import Path
+          from zipfile import ZipFile
+          pack = Path("voice-names-spb-lo.zip")
+          tmp = pack.with_suffix(".new")
+          clip = Path(os.environ["CLIP"]).read_bytes()
+          target = os.environ["PHRASE"] + ".mp3"
+          with ZipFile(pack) as old, ZipFile(tmp, "w") as new:
+              assert old.namelist().count(target) == old.namelist().count("index.json") == 1
+              for entry in old.infolist():
+                  data = old.read(entry)
+                  if entry.filename == target:
+                      data = clip
+                  elif entry.filename == "index.json":
+                      index = json.loads(data)
+                      assert os.environ["PHRASE"] in index["names"].values()
+                      index["date"] = date.today().isoformat()
+                      data = json.dumps(index, ensure_ascii=False).encode()
+                  new.writestr(entry, data)
+          with ZipFile(tmp) as result:
+              assert result.testzip() is None and result.read(target) == clip
+          tmp.replace(pack)
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- "$CLIP" voice-names-spb-lo.zip
+          git commit -m "Update street recording $PHRASE"
+          git push origin HEAD:voice-names
+      - name: Publish the updated pack
+        working-directory: pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload updates -R "$GITHUB_REPOSITORY" voice-names-spb-lo.zip --clobber
