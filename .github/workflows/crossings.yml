@@ -1,0 +1,32 @@
+name: Verified pedestrian crossings
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/crossings.yml]
+  schedule:
+    - cron: '37 21 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: verified-crossings
+  cancel-in-progress: false
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          persist-credentials: false
+      - name: Build regional catalogue
+        run: bash tools/ci/build_crossings.sh out/crossings.bin
+      - name: Publish complete catalogue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload updates -R "$GITHUB_REPOSITORY" out/crossings.bin --clobber
