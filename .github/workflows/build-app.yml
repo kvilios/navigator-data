@@ -82,7 +82,7 @@ jobs:
           # данные собирает отдельный workflow data-refresh; здесь только скачиваем (секунды), иначе — запасная копия
           # деревья — необязательны (нет файла — просто без деревьев)
           # сначала через API (надёжнее CDN сразу после загрузки), потом curl с повторами, потом запасная копия из tools/fallback
-          for f in cameras.json pois.json trees.bin hazards.bin towers.json; do
+          for f in cameras.json pois.json trees.bin hazards.bin towers.json crossings.bin; do
             rm -f "app/src/main/assets/$f"
             gh release download updates -R kvilios/navigator-data -p "$f" -D app/src/main/assets --clobber 2>/dev/null \
               || curl -fsSL --retry 8 --retry-delay 15 --retry-all-errors -o "app/src/main/assets/$f" "https://github.com/kvilios/navigator-data/releases/download/updates/$f" \
@@ -90,6 +90,12 @@ jobs:
             if [ ! -s "app/src/main/assets/$f" ] && [ -s "tools/fallback/$f" ]; then cp "tools/fallback/$f" app/src/main/assets/; echo "$f: запасная копия"; fi
             ls -l "app/src/main/assets/$f" 2>/dev/null || echo "$f: нет"
           done
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import struct
+          data = Path("app/src/main/assets/crossings.bin").read_bytes()
+          assert data[:4] == b"XNG1" and struct.unpack_from("<I", data, 4)[0] >= 100
+          PYTHON
           # вышки ещё не опубликованы data-refresh — собираем прямо тут (небольшой запрос) и выкладываем
           # опасности старого формата (без id дорог) — пересобираем тут (Overpass, ~5–10 мин)
           if ! head -c 3 app/src/main/assets/hazards.bin 2>/dev/null | grep -q HZ2 || [ "$(stat -c %s app/src/main/assets/hazards.bin 2>/dev/null || echo 0)" -lt 400000 ]; then
@@ -157,7 +163,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build APK
-        run: ./gradlew testDebugUnitTest assembleDebug --stacktrace
+        run: |
+          if [ -f tools/ci/test_crossings.py ]; then python3 tools/ci/test_crossings.py; fi
+          ./gradlew testDebugUnitTest assembleDebug --stacktrace
 
       - name: Rename APK
         run: |
@@ -200,9 +208,9 @@ jobs:
               tj = json.load(open("app/src/main/assets/towers.json"))
               # дата данных карты — самая свежая из towers.json и загрузок опасностей/деревьев (их можно обновить по отдельности)
               up = {x["name"]: x["updated_at"][:10] for x in json.load(open("assets.json"))}
-              md = max([tj.get("generated", "")[:10]] + [up.get(f, "") for f in ("hazards.bin", "trees.bin", "towers.json")])
+              md = max([tj.get("generated", "")[:10]] + [up.get(f, "") for f in ("hazards.bin", "trees.bin", "towers.json", "crossings.bin")])
               m["mapdata"] = {"date": md, "files": {
-                  f: f"{base}/{f}" for f in ("towers.json", "hazards.bin", "trees.bin") if os.path.exists(f"app/src/main/assets/{f}")}}
+                  f: f"{base}/{f}" for f in ("towers.json", "hazards.bin", "trees.bin", "crossings.bin") if os.path.exists(f"app/src/main/assets/{f}")}}
           if reg:
               date = reg["updated_at"][:10]
               m["region"] = {"date": date, "size": reg["size"], "url": f"{base}/region-spb-lo.zip"}
