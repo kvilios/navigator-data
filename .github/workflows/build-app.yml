@@ -22,7 +22,7 @@ jobs:
           repository: kvilios/navigator
           persist-credentials: false
           token: ${{ secrets.NAVIGATOR_TOKEN }}
-          ref: a64f4c3c599fbf07076a6c9826982ef6a0ecf60c
+          ref: 32325f460e0bb41799021280292254b9242c7441
 
       - name: Build number (продолжаем нумерацию из manifest.json)
         id: num
