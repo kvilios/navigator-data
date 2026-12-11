@@ -1,4 +1,4 @@
-name: Verify ten-minute drive replay
+name: Verify navigation on Android
 
 on:
   push:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: verify-dec11-replay
+  group: verify-position-dec11
   cancel-in-progress: true
 
 jobs:
@@ -134,12 +134,156 @@ jobs:
         run: |
           if [ -f tools/ci/test_crossings.py ]; then python3 tools/ci/test_crossings.py; fi
           ./gradlew testDebugUnitTest assembleDebug --stacktrace
-          python3 - <<'PY'
+
+      - name: Prepare emulator input
+        run: |
+          mkdir -p apk
+          cp app/build/outputs/apk/debug/app-debug.apk "apk/navigator-$N.apk"
+
+      - name: Offline region (if built)
+        env:
+          GH_TOKEN: ${{ secrets.NAVIGATOR_TOKEN }}
+        run: |
+          mkdir -p data
+          gh release download data-spb-lo -R kvilios/navigator -p 'region-spb-lo.zip' -D data || echo "no offline region yet"
+          ls -la data
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Prepare the signal-loss drive
+        run: |
+          cat > /tmp/drive_verify.py <<'PYDRIVETEST'
+          """Fresh CI emulator only. Run at source root before tools/ci/emulator_test.sh."""
+          import json
+          import math
+          import re
+          import subprocess
+          import time
+          from datetime import datetime
           from pathlib import Path
-          import xml.etree.ElementTree as ET
-          suites = [ET.parse(p).getroot() for p in Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")]
-          assert suites, "No test reports"
-          for suite in suites:
-              print(suite.get("name"), suite.get("tests"), "tests,", suite.get("failures"), "failures")
-          PY
+          
+          PKG = "ru.kvilios.navigator"
+          LAT, LON = 59.0, 15.0  # Synthetic eastbound test corridor outside the app's home region.
+          M_LON = 111195 * math.cos(math.radians(LAT))
+          points = [(LAT, LON + i * .001) for i in range(101)]
+          
+          
+          def adb(*args, data=None, check=True):
+              return subprocess.run(["adb", *args], input=data, capture_output=True,
+                                    timeout=55, check=check).stdout.decode(errors="replace")
+          
+          
+          def polyline(shape):
+              chars, prev = [], [0, 0]
+              for point in shape:
+                  for i, coord in enumerate(point):
+                      value = round(coord * 1e6)
+                      delta = value - prev[i]
+                      prev[i] = value
+                      n = delta * 2 if delta >= 0 else -2 * delta - 1
+                      while n >= 32:
+                          chars.append(chr(95 + (n & 31)))
+                          n >>= 5
+                      chars.append(chr(63 + n))
+              return "".join(chars)
+          
+          
+          def logs():
+              return adb("logcat", "-d", "-v", "epoch", "-s", "Nav:V")
+          
+          
+          def track():
+              raw = adb("shell", "run-as " + PKG + " sh -c 'cat files/tracks/track_*.gpx 2>/dev/null'", check=False)
+              pts = []
+              for lat, lon, stamp, quality in re.findall(
+                      r'<trkpt lat="([^"]+)" lon="([^"]+)"><time>([^<]+)</time><desc>(\w+) ', raw):
+                  pts.append((datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp(),
+                              (float(lon) - LON) * M_LON, (float(lat) - LAT) * 111195, quality))
+              return pts
+          
+          
+          def verify():
+              trip = {"summary": {"length": round(M_LON * .1 / 1000, 3), "time": 520},
+                      "legs": [{"shape": polyline(points), "maneuvers": [
+                          {"type": 1, "begin_shape_index": 0, "end_shape_index": 100,
+                           "length": round(M_LON * .1 / 1000, 3), "time": 520},
+                          {"type": 4, "begin_shape_index": 100, "end_shape_index": 100,
+                           "instruction": "CI finish"}]}]}
+              fixture = {"destinations": [{"name": "CI", "subtitle": "", "lat": LAT, "lon": points[-1][1]}],
+                         "kind": "FASTEST", "trip": json.dumps(trip), "distAlong": 0, "limits": [60] * 100,
+                         "savedAt": int(adb("shell", "date", "+%s").strip()) * 1000,
+                         "sim": {"speed": 40, "jam": True}}
+              adb("shell", "run-as", PKG, "mkdir", "-p", "files")
+              adb("shell", f"run-as {PKG} sh -c 'cat > files/active_route.json'",
+                  data=json.dumps(fixture).encode())
+              adb("logcat", "-c")
+              adb("shell", "am", "start", "-W", "-n", PKG + "/.MainActivity")
+              end = time.monotonic() + 180
+              readiness = ""
+              while time.monotonic() < end:
+                  log, pts = logs(), track()
+                  assert not re.search(r"off route \(|reroute ok:|reroute failed:|Nav\s*:\s*arrived\b|navigation stopped", log), "Fixture unexpectedly rerouted/stopped/arrived"
+                  bad = [p for p in pts if p[3] == "SPOOFING"]
+                  good_before = [p for p in pts if bad and p[0] < bad[0][0] and p[3] == "SIMULATED"]
+                  good_after = [p for p in pts if bad and p[0] > bad[-1][0] and p[3] == "SIMULATED"]
+                  # MapLibre reports its own target and distance from the actually shown cursor to its fix.
+                  cams = []
+                  for line in log.splitlines():
+                      m = re.search(r"^\s*([0-9.]+).*\bdiag: .*?target=([-\d.]+),([-\d.]+).*?follow=true cursorGapM=(\d+)", line)
+                      if m:
+                          ts, lat, lon, gap = m.groups()
+                          cams.append((float(ts), (float(lon) - LON) * M_LON, (float(lat) - LAT) * 111195, int(gap)))
+                  readiness = f"track={len(pts)} spoof={len(bad)} pre={len(good_before)} post={len(good_after)} follow={len(cams)}"
+                  if len(good_after) >= 5 and good_after[-1][0] - good_after[0][0] >= 5 and len(cams) >= 3:
+                      break
+                  time.sleep(2)
+              else:
+                  raise AssertionError("Drive did not reach recovered GNSS and moving map: " + readiness)
+              assert "navigation restored: distAlong=0 " in log and "simulation: first route fix ready" in log
+              assert "gps: отброшен" in log and "SPOOFING by integrity check" in log, "No rejected fake GNSS"
+              assert re.search(r"gps: (подтверждён возврат|recovered correction=)", log), "No GNSS recovery confirmation"
+              assert bad[-1][0] - bad[0][0] >= 25, "Outage was not exercised"
+              assert bad[-1][1] - bad[0][1] > 100, "Track froze during spoof/outage"
+              assert good_after[-1][1] > bad[0][1] + 150 and len(good_before) >= 5, "Route failed to progress"
+              assert all(abs(p[2]) < 45 and -35 < p[1] < 3000 for p in pts), "Position jumped off corridor"
+              during = [c for c in cams if bad[0][0] - 3 <= c[0] <= bad[-1][0] + 2]
+              assert len(during) >= 2 and during[-1][1] - during[0][1] > 45, "Map camera froze during spoof/outage"
+              assert all(abs(c[2]) < 100 and -100 < c[1] < 3000 and c[3] < 100 for c in during), "Map cursor left corridor or lagged"
+              saved = json.loads(adb("shell", "run-as", PKG, "cat", "files/active_route.json"))
+              assert abs(saved["distAlong"] - good_after[-1][1]) < 370 and saved["distAlong"] > 500, "Route progress disagrees with cursor"
+              crash = adb("logcat", "-b", "crash", "-d")
+              assert not re.search(r"Process:\s*" + re.escape(PKG) + r"[,\s]", crash), "Application crash"
+              print(f"PASS navigation GNSS, spoof, outage, recovery: {readiness}; "
+                    f"GPX advance during interference={bad[-1][1]-bad[0][1]:.0f}m; "
+                    f"rendered camera advance={during[-1][1]-during[0][1]:.0f}m; route progress={saved['distAlong']:.0f}m", flush=True)
+          
+          
+          apk, = list(Path("apk").glob("*.apk"))
+          adb("install", "-r", "-g", str(apk))
+          try:
+              verify()
+          finally:
+              adb("shell", "am", "force-stop", PKG)
+              assert "Success" in adb("shell", "pm", "clear", PKG)
+          PYDRIVETEST
+
+      - name: Run scenarios
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          UI_ONLY: ''
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 3072M
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            python3 /tmp/drive_verify.py
+            bash tools/ci/emulator_test.sh
 
