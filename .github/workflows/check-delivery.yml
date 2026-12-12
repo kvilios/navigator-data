@@ -23,6 +23,10 @@ jobs:
               body=r.read()
               assert "sha256:"+hashlib.sha256(body).hexdigest()==assets["manifest.json"]["digest"]
               m=json.loads(body)
+          assert m["app"]["build"] == 211 and m["app"]["sha"] == "6da05081d40a233f4429938ec36d2f5927ec6f22"
+          assert assets["navigator.apk"]["digest"] == assets["navigator-211.apk"]["digest"]
+          assert assets["region-spb-lo.zip"]["digest"] == "sha256:534f59318efb6f6393ba8f2ccca7178cc3db7a25aaf94b61d2d0db309e2a5632"
+          print("PASS: verified release source, APK alias and offline archive")
           files=[m[k]["url"] for k in ("app","region","names","cameras","pois")]+list(m["mapdata"]["files"].values())
           def test(url):
               assert url.startswith(base)
@@ -48,8 +52,22 @@ jobs:
                       with fetch(endpoint,**{'Range':'bytes=65536-','If-Range':tag,'Accept':'application/octet-stream'}) as f:
                           assert f.status in (200,206)
                           valid=f.status==206 and f.headers.get('Content-Range')=='bytes 65536-'+str(n-1)+'/'+str(n) and f.headers.get("etag")==tag and f.read(65536)==sample
+                          assert valid
                           print('Range check',name, 'main' if endpoint==url else 'api',f.status,valid,flush=True)
           with concurrent.futures.ThreadPoolExecutor(3) as pool:
               list(pool.map(test,files))
           print("PASS: verified all", len(files), "manifest assets")
           PY
+      - name: Verify the two published Android packages
+        run: |
+          set -euo pipefail
+          sdk=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          for n in 210 211; do
+            curl -fsSL --retry 2 -o "$n.apk" "https://github.com/kvilios/navigator-data/releases/download/updates/navigator-$n.apk"
+            "$sdk" verify --print-certs "$n.apk" | grep 'certificate SHA-256 digest:' | sort > "$n.cert"
+            test -s "$n.cert"
+            "$(dirname "$sdk")/aapt" dump badging "$n.apk" > "$n.info"
+            grep -F "package: name='ru.kvilios.navigator' versionCode='$n'" "$n.info"
+          done
+          cmp 211.cert 210.cert
+          echo "PASS: the signature is valid and matches Navigator 210"
