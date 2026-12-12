@@ -1,0 +1,61 @@
+name: Offline Algenib recording review
+on:
+  push:
+    branches: [codex/record-algenib-213]
+    paths: [.github/workflows/review-algenib.yml]
+permissions:
+  contents: read
+concurrency:
+  group: navigator-algenib-213-check
+  cancel-in-progress: false
+jobs:
+  listen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - name: Install local recognizer before checkout
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" -q install faster-whisper==1.2.1
+          "$RUNNER_TEMP/qa/bin/python" -c 'from faster_whisper import WhisperModel; WhisperModel("base",device="cpu",compute_type="int8")'
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 5ff68e282c10daa2b5203f2ab5f75e37354fb3c0
+      - name: Review recordings without sending speech or transcripts anywhere
+        env:
+          HF_HUB_OFFLINE: '1'
+        run: |
+          set -euo pipefail
+          INPUT=refs/heads/audio-output/algenib-213
+          REPORT=refs/heads/audio-output/algenib-213-check
+          audio="$RUNNER_TEMP/audio"
+          dest="$RUNNER_TEMP/review"
+          mkdir -p "$audio"
+          head=HEAD
+          if [[ -n "$(git ls-remote --heads origin "$REPORT")" ]]; then
+            git fetch --quiet --depth=1 origin "$REPORT"
+            head=FETCH_HEAD
+          fi
+          git worktree add --quiet --detach "$dest" "$head"
+          for pass in $(seq 1 65); do
+            git fetch --quiet --depth=1 origin "$INPUT"
+            git archive FETCH_HEAD clips receipt.json | tar xf - -C "$audio"
+            state=$(jq -r '[.jobs[]|select(.sha256 or .error)]|length' "$audio/receipt.json")
+            ready=$(jq -r '[.jobs[]|select(.sha256)]|length' "$audio/receipt.json")
+            args=(--partial --recheck 12)
+            if [[ "$state" = 1688 ]]; then args=(--partial --recheck 75); fi
+            if [[ "$ready" = 1688 ]]; then args=(--recheck 75); fi
+            "$RUNNER_TEMP/qa/bin/python" tools/ci/check_speech.py --root "$audio" --cache "$dest/qa.json" --report "$dest/qa.json" "${args[@]}"
+            git -C "$dest" add -f -- qa.json
+            if ! git -C "$dest" diff --cached --quiet; then
+              git -C "$dest" -c user.name="Navigator QA" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Review $ready finished Algenib recordings"
+              git -C "$dest" push --quiet origin HEAD:"$REPORT"
+            fi
+            if [[ "$state" = 1688 ]]; then exit 0; fi
+            sleep 90
+          done
