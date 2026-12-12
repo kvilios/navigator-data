@@ -19,13 +19,13 @@ jobs:
       - name: Install local recognizer before checkout
         run: |
           python3 -m venv "$RUNNER_TEMP/qa"
-          "$RUNNER_TEMP/qa/bin/pip" -q install faster-whisper==1.2.1
+          "$RUNNER_TEMP/qa/bin/pip" -q install faster-whisper==1.2.1 imageio-ffmpeg
           "$RUNNER_TEMP/qa/bin/python" -c 'from faster_whisper import WhisperModel; WhisperModel("base",device="cpu",compute_type="int8")'
       - uses: actions/checkout@v4
         with:
           repository: kvilios/navigator
           token: ${{ secrets.NAVIGATOR_TOKEN }}
-          ref: 5ff68e282c10daa2b5203f2ab5f75e37354fb3c0
+          ref: 8cf2be05fc9536d438b6b7b196b5a83510998851
       - name: Review recordings without sending speech or transcripts anywhere
         env:
           HF_HUB_OFFLINE: '1'
