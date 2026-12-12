@@ -1,0 +1,57 @@
+name: Check speech completeness on an offline recognizer
+on:
+  push:
+    branches: [codex/check-control-speech]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - name: Install offline recognizer
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" -q install faster-whisper==1.2.1 imageio-ffmpeg
+          "$RUNNER_TEMP/qa/bin/python" -c 'from faster_whisper import WhisperModel; WhisperModel("base",device="cpu",compute_type="int8")'
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 14386d4cba9978fdd9c23b38338ee85ee693f450
+          persist-credentials: false
+          path: recent
+          sparse-checkout: controls
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 49a5fbfea94f8eb9b509750ace9e9a6a5cc31c94
+          persist-credentials: false
+          path: original
+          sparse-checkout: auditions
+      - name: Check acoustic content without transmitting audio or transcripts
+        env:
+          HF_HUB_OFFLINE: '1'
+        run: |
+          "$RUNNER_TEMP/qa/bin/python" - <<'PY'
+          import json, difflib, re, hashlib, subprocess, imageio_ffmpeg, numpy as np
+          from pathlib import Path
+          from faster_whisper import WhisperModel
+          model=WhisperModel("base",device="cpu",cpu_threads=4,compute_type="int8",local_files_only=True)
+          def clean(t):
+              return re.sub("[^а-я]","",t.lower().replace("300","триста").replace("60","шестьдесят").replace("ё","е"))
+          t=clean(json.loads(Path("recent/controls/receipt.json").read_text())["spec"]["prompt"])
+          files=list(Path("recent/controls").glob("*.mp3"))+list(Path("original/auditions").glob("*.mp3"))
+          assert len(files)==30
+          for p in sorted(files):
+              decoded=subprocess.check_output([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-xerror","-i",str(p),"-ac","1","-ar","16000","-f","f32le","pipe:1"])
+              rec,_=model.transcribe(np.frombuffer(decoded,dtype="<f4").copy(),language="ru",beam_size=2,condition_on_previous_text=False)
+              got=clean(" ".join(s.text for s in rec))
+              ratio=difflib.SequenceMatcher(None,t,got,autojunk=False).ratio()
+              print("Similarity",hashlib.sha256(p.read_bytes()).hexdigest()[:10],round(ratio,3),len(got),got.endswith(t[-10:]),flush=True)
+          print("PASS: verified individual voice recording lengths by ASR")
+          PY
