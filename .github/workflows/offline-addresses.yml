@@ -1,0 +1,49 @@
+name: Build a standalone offline address index for Saint Petersburg and Leningrad Oblast
+on:
+  push:
+    branches: [codex/offline-addresses-209]
+permissions:
+  contents: write
+concurrency:
+  group: offline-addresses-209
+  cancel-in-progress: false
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Fetch index builder
+        uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: cabdfbbe42739379e3b8c31ae57ea72a09def79b
+          persist-credentials: false
+          sparse-checkout: tools/build_addresses.py
+          sparse-checkout-cone-mode: false
+      - name: Filter public geodata
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+          curl -fL --retry 3 --connect-timeout 60 -o nw.osm.pbf https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
+          osmium extract -b 27.6,58.4,35.8,61.4 --strategy smart -o spb-lo.osm.pbf nw.osm.pbf
+      - name: Build and verify regional search
+        run: |
+          python3 tools/build_addresses.py spb-lo.osm.pbf addresses.sqlite
+          python3 - <<'PY'
+          import sqlite3
+          db = sqlite3.connect("addresses.sqlite")
+          assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+          for q in ["невский", "эрмитаж", "садовая", "пушкина", "ленина"]:
+              count = db.execute("SELECT COUNT(*) FROM addresses WHERE words MATCH ?", (q,)).fetchone()[0]
+              print(q, count)
+              assert count > 0
+          PY
+          gzip -9 -n addresses.sqlite
+          sha256sum addresses.sqlite.gz
+          stat -c %s addresses.sqlite.gz
+      - name: Publish only the derived OSM database with attribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create addresses-spb-209 -R kvilios/navigator-data --target "$GITHUB_SHA" --prerelease --title "Санкт-Петербург и Ленобласть · адресный индекс" --notes "Данные © OpenStreetMap contributors, ODbL 1.0. https://www.openstreetmap.org/copyright · Выгрузка Geofabrik. Производная база адресов и объектов OSM. Лицензия https://opendatacommons.org/licenses/odbl/1-0/" addresses.sqlite.gz
