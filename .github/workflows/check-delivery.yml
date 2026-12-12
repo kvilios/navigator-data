@@ -1,0 +1,55 @@
+name: Check update downloads, checksums and ranged retry support
+on:
+  push:
+    branches: [codex/check-asset-delivery-211]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Check production downloads without a user token
+        run: |
+          python3 - <<'PY'
+          import hashlib,urllib.request,urllib.parse,json,concurrent.futures,shutil,time,tempfile,os
+          base="https://github.com/kvilios/navigator-data/releases/download/updates/"
+          api="https://api.github.com/repos/kvilios/navigator-data/releases/"
+          def fetch(url,**headers):
+              return urllib.request.urlopen(urllib.request.Request(url,headers={"User-Agent":"KviNavigator/0.1 (personal prototype; Android)", "Accept-Encoding":"identity",**headers}),timeout=35)
+          with fetch(api+"tags/updates") as r:
+              assets={a["name"]:a for a in json.load(r)["assets"]}
+          with fetch(base+"manifest.json") as r:
+              body=r.read()
+              assert "sha256:"+hashlib.sha256(body).hexdigest()==assets["manifest.json"]["digest"]
+              m=json.loads(body)
+          files=[m[k]["url"] for k in ("app","region","names","cameras","pois")]+list(m["mapdata"]["files"].values())
+          def test(url):
+              assert url.startswith(base)
+              name=url[len(base):]
+              a=assets[name]
+              with fetch(url) as f:
+                  first=f.read(65536)
+                  h=hashlib.sha256(first)
+                  n=len(first)
+                  tag=f.headers.get("etag")
+                  length=f.headers.get("Content-Length")
+                  sample=f.read(65536)
+                  h.update(sample)
+                  n+=len(sample)
+                  while True:
+                      data=f.read(512*1024)
+                      if not data:break
+                      n+=len(data); h.update(data)
+              assert n==a['size'] and 'sha256:'+h.hexdigest()==a['digest']
+              print('PASS: hash and size',name,n,'length header',length,'tag',bool(tag),flush=True)
+              if n>131072 and tag and not tag.startswith("W/"):
+                  for endpoint in (url,api+"assets/"+str(a["id"])):
+                      with fetch(endpoint,**{'Range':'bytes=65536-','If-Range':tag,'Accept':'application/octet-stream'}) as f:
+                          assert f.status in (200,206)
+                          valid=f.status==206 and f.headers.get('Content-Range')=='bytes 65536-'+str(n-1)+'/'+str(n) and f.headers.get("etag")==tag and f.read(65536)==sample
+                          print('Range check',name, 'main' if endpoint==url else 'api',f.status,valid,flush=True)
+          with concurrent.futures.ThreadPoolExecutor(3) as pool:
+              list(pool.map(test,files))
+          print("PASS: verified all", len(files), "manifest assets")
+          PY
