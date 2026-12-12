@@ -1,0 +1,27 @@
+name: Navigator Algenib pilot 1
+on:
+  push:
+    branches: [codex/record-algenib-213]
+    paths: [.github/workflows/record-algenib.yml]
+permissions:
+  contents: read
+concurrency:
+  group: navigator-algenib-213
+  cancel-in-progress: false
+jobs:
+  record:
+    if: github.repository == 'kvilios/navigator-data' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 205
+    steps:
+      - name: Audio tools
+        run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 83b338fe7f272c6eb1b157ce74a2e638246a527f
+      - name: Record approved existing prompts with a private receipt and a shared spending cap
+        env:
+          GEN_API_KEY: ${{ secrets.GEN_API_KEY }}
+        run: python3 tools/ci/record_algenib.py pilot
