@@ -1,0 +1,31 @@
+name: Verify the archived Gemini audition set without synthesis
+on:
+  push:
+    branches: [codex/check-auditions-31]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 6da05081d40a233f4429938ec36d2f5927ec6f22
+      - name: Check release digests and store only Gemini 3.1 recordings in the private project
+        env:
+          GH_TOKEN: ${{ secrets.NAVIGATOR_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p auditions
+          cd auditions
+          gh release download voice-samples -R kvilios/navigator -p '*_gemini_*.mp3' -p costs.txt
+          echo '4bcfca523d05189e6209c04054cf4e29b26a43b63f2641a6ffa5182eb2fb9c73  1_gemini_charon.mp3' | sha256sum -c
+          echo 'e8fe4aa7a41cd205ece81eaf7869057e8bd493b23793caac232e0a673c545a56  2_gemini_orus.mp3' | sha256sum -c
+          echo '145a135fcb377ebb74f2012b2ee4c61c9c4c1c31a863914e618add61102f9a62  3_gemini_puck.mp3' | sha256sum -c
+          echo '0228643801807c441f3177b7cf442d363c7a301f201200b11aea1436aae442de  4_gemini_iapetus.mp3' | sha256sum -c
+          git add -f -- *.mp3 costs.txt
+          git -c user.name="Navigator audio" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Verify four existing Gemini navigation recordings"
+          git push origin HEAD:refs/heads/audio-output/gemini31-auditions
