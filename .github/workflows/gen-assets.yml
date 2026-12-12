@@ -23,21 +23,4 @@ jobs:
       - name: Render paired commands once
         env:
           GEN_API_KEY: ${{ secrets.GEN_API_KEY }}
-        run: python3 tools/ci/drive_voice.py pilot
-
-  symbols:
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: kvilios/navigator
-          token: ${{ secrets.NAVIGATOR_TOKEN }}
-          ref: e83be86e28959db8a07d083fb36e5b8be018f59d
-      - name: Prepare one sheet
-        env:
-          GEN_API_KEY: ${{ secrets.GEN_API_KEY }}
-          REF_BASE: https://github.com/kvilios/navigator-data/releases/download/art-ref/
-        run: |
-          echo '{"sheet":"route_clarity","version":1}' > "$RUNNER_TEMP/sheet.json"
-          python3 tools/ci/art_request.py "$RUNNER_TEMP/sheet.json"
+        run: python3 tools/ci/drive_voice.py remaining
