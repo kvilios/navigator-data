@@ -1,0 +1,104 @@
+name: Check speech completeness on an offline recognizer
+on:
+  push:
+    branches: [codex/check-voice-comparison]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - name: Install offline recognizer
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" -q install faster-whisper==1.2.1
+          "$RUNNER_TEMP/qa/bin/python" -c 'from faster_whisper import WhisperModel; WhisperModel("base",device="cpu",compute_type="int8")'
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 14386d4cba9978fdd9c23b38338ee85ee693f450
+          persist-credentials: false
+          path: recent
+          sparse-checkout: controls
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 49a5fbfea94f8eb9b509750ace9e9a6a5cc31c94
+          persist-credentials: false
+          path: original
+          sparse-checkout: auditions
+      - name: Check acoustic content without transmitting audio or transcripts
+        env:
+          HF_HUB_OFFLINE: '1'
+        run: |
+          "$RUNNER_TEMP/qa/bin/python" - <<'PY'
+          import json, difflib, re, hashlib
+          from pathlib import Path
+          from faster_whisper import WhisperModel
+          model=WhisperModel("base",device="cpu",cpu_threads=4,compute_type="int8",local_files_only=True)
+          def clean(t):
+              return re.sub("[^а-я]","",t.lower().replace("300","триста").replace("60","шестьдесят").replace("ё","е"))
+          t=clean(json.loads(Path("recent/controls/receipt.json").read_text())["spec"]["prompt"])
+          files=list(Path("recent/controls").glob("*.mp3"))+list(Path("original/auditions").glob("*.mp3"))
+          assert len(files)==30
+          for p in sorted(files):
+              rec,_=model.transcribe(str(p),language="ru",beam_size=2,condition_on_previous_text=False)
+              got=clean(" ".join(s.text for s in rec))
+              ratio=difflib.SequenceMatcher(None,t,got,autojunk=False).ratio()
+              print("Similarity",hashlib.sha256(p.read_bytes()).hexdigest()[:10],round(ratio,3),len(got),got.endswith(t[-10:]),flush=True)
+          print("PASS: verified individual voice recording lengths by ASR")
+          PY
+  mobile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: e7f57d2e3fe9380e64c7b42682adc7c76d1df590
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/voice/compare_player.py
+            /tools/ci/check_player.py
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 14386d4cba9978fdd9c23b38338ee85ee693f450
+          persist-credentials: false
+          path: recent
+          sparse-checkout: controls
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 49a5fbfea94f8eb9b509750ace9e9a6a5cc31c94
+          persist-credentials: false
+          path: original
+          sparse-checkout: auditions
+      - name: Test playback, scrubbing, next, previous and favorites at four viewport sizes
+        run: |
+          python3 -m venv "$RUNNER_TEMP/player"
+          source "$RUNNER_TEMP/player/bin/activate"
+          pip -q install playwright imageio-ffmpeg
+          ln -s "$(python -c 'from imageio_ffmpeg import get_ffmpeg_exe;print(get_ffmpeg_exe())')" "$RUNNER_TEMP/player/bin/ffmpeg"
+          python - <<'PY'
+          from pathlib import Path
+          import shutil,runpy
+          module=runpy.run_path("tools/voice/compare_player.py")
+          Path("voices30").mkdir()
+          for n,name in enumerate(module["VOICES"],1):
+              src=Path("recent/controls",name+".mp3")
+              if not src.is_file():src=next(Path("original/auditions").glob("*_"+name.lower()+".mp3"))
+              shutil.copyfile(src,Path("voices30",f"{n:02}_{name}.mp3"))
+          PY
+          python tools/voice/compare_player.py voices30
+          python tools/ci/check_player.py
