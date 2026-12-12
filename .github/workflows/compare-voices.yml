@@ -1,0 +1,26 @@
+name: Compare navigator studio voices
+on:
+  push:
+    branches: [codex/tts-comparison-30]
+    paths: ['.github/workflows/compare-voices.yml']
+permissions:
+  contents: read
+concurrency:
+  group: navigator-tts-comparison-30-once
+  cancel-in-progress: false
+jobs:
+  compare:
+    if: github.repository == 'kvilios/navigator-data' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Load verified comparison
+        uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 0248180afd7898a8ded80f30281aa28730bbfd1f
+      - name: Record 26 missing trial voices once, with private checkpoints
+        env:
+          GEN_API_KEY: ${{ secrets.GEN_API_KEY }}
+        run: python3 tools/ci/compare_voices.py
