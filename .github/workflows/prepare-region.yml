@@ -1,0 +1,114 @@
+name: Prepare updated SPb and LO offline data
+on:
+  push:
+    branches: [codex/spb-lo-20261212]
+    paths: [.github/workflows/prepare-region.yml]
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      BBOX: "27.6,58.4,35.8,61.4"
+      OFFLINE_MAP_GENERATOR_RELEASE: "v0.11.1"
+      VALHALLA_TAGS: "3.9.1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: c2bed1423331f86f845da2efcb24a380e69c7123
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/workflows/offline-data.yml
+            /tools/build_addresses.py
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Prepare tools and pinned map and routing recipes
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool zip python3-yaml
+          df -h .
+          mkdir work
+          /usr/bin/python3 - <<'PY'
+          import yaml,pathlib
+          steps=yaml.safe_load(pathlib.Path(".github/workflows/offline-data.yml").read_text())["jobs"]["build-region"]["steps"]
+          for label,script in [("Map tiles","map.sh"), ("Routing graph","route.sh")]:
+              recipe=next(s["run"] for s in steps if s.get("name","").startswith(label))
+              pathlib.Path(script).write_text(recipe)
+          PY
+      - name: Get fresh northwestern district OSM data and clip the full existing bounds
+        run: |
+          cd work
+          for url in https://download.openstreetmap.fr/extracts/russia/northwestern_federal_district-latest.osm.pbf https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf; do
+            echo "Checking $url"
+            if curl -fsSL --connect-timeout 25 --speed-limit 300000 --speed-time 45 --max-time 660 "$url" -o nw.osm.pbf && osmium fileinfo nw.osm.pbf; then
+              rm -f spb-lo.osm.pbf
+              if osmium extract -b "$BBOX" --strategy smart -o spb-lo.osm.pbf nw.osm.pbf; then
+                ts=$(osmium fileinfo -e -g data.timestamp.last spb-lo.osm.pbf)
+                echo "OSM timestamp $ts"
+                if [[ "$ts" > "2026-12-05" ]] && [ "$(stat -c %s spb-lo.osm.pbf)" -gt 190000000 ]; then
+                  echo "$ts" > snapshot.txt
+                  break
+                fi
+              fi
+            fi
+          done
+          test -s snapshot.txt
+          rm -f nw.osm.pbf
+          ls -lh; df -h .
+      - name: Build and verify address index
+        run: |
+          python3 tools/build_addresses.py work/spb-lo.osm.pbf work/addresses.sqlite
+          python3 - <<'PY'
+          import sqlite3
+          db=sqlite3.connect('work/addresses.sqlite')
+          assert db.execute('pragma integrity_check').fetchone()[0]=='ok'
+          assert db.execute('select count(*) from addresses').fetchone()[0]>=295000
+          for word in ('эрмитаж','невский','садовая','петергоф','выборг','гатчина','всеволожск'):
+              n=db.execute("select count(*) from addresses where words match ?", (word,)).fetchone()[0]
+              print(word,n)
+              assert n
+          PY
+      - name: Build vector map
+        run: |
+          bash -eo pipefail map.sh 2>&1 | tee "$RUNNER_TEMP/planetiler.log"
+          ! grep -Fq 'регион без морских полигонов' "$RUNNER_TEMP/planetiler.log" || exit 1
+          test "$(stat -c %s work/map.pmtiles)" -gt 245000000
+      - name: Build Valhalla driving graph
+        run: |
+          bash -e route.sh
+          test "$(stat -c %s work/routing.tar)" -gt 245000000
+      - name: Verify the regional package
+        run: |
+          cd work
+          python3 - <<'PY'
+          from pathlib import Path
+          import datetime,json,os,tarfile,struct
+          with open('map.pmtiles','rb') as f:
+              header=f.read(127)
+          assert header[:8]==b'PMTiles\x03' and header[99]==1
+          print("Bounds",struct.unpack_from("<iiii",header,102))
+          with tarfile.open('routing.tar') as tar:
+              count=sum(1 for m in tar if m.name.endswith('.gph') and m.size)
+              print("Road tiles",count)
+              assert count>465
+          info=dict(id='spb-lo',name='Санкт-Петербург и Ленобласть',bbox=os.environ['BBOX'],date=datetime.datetime.now(datetime.timezone.utc).date().isoformat(),osm_timestamp=Path('snapshot.txt').read_text().strip(),valhalla=Path('valhalla_image.txt').read_text().strip(),attribution='© OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright')
+          Path('manifest.json').write_text(json.dumps(info,ensure_ascii=False))
+          print(info)
+          PY
+          zip -1 region-spb-lo.zip manifest.json map.pmtiles routing.tar addresses.sqlite
+          unzip -tq region-spb-lo.zip
+          unzip -l region-spb-lo.zip
+          sha256sum region-spb-lo.zip
+          stat -c %s region-spb-lo.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spb-lo-staging
+          path: work/region-spb-lo.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
