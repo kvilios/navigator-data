@@ -35,7 +35,13 @@ jobs:
           cat > "$RUNNER_TEMP/check.sh" <<'SCRIPT'
           set -e
           adb logcat -G 16M || true
-          python3 tools/ci/check_region_picker.py previous.apk previous.apk old.zip new.zip
+          adb shell settings put global hide_error_dialogs 1
+          adb shell settings put global anr_show_background 0
+          if [ "picker" = "live" ]; then
+            python3 tools/ci/check_live_updates.py apk/navigator-*.apk old.zip
+          else
+            python3 tools/ci/check_region_picker.py previous.apk previous.apk old.zip new.zip
+          fi
           
           SCRIPT
       - name: Download the prior offline graph
@@ -55,7 +61,7 @@ jobs:
         env:
           UI_ONLY: ''
         with:
-          api-level: 34
+          api-level: 36
           target: google_apis
           arch: x86_64
           profile: pixel_6
