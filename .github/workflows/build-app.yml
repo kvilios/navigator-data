@@ -22,7 +22,7 @@ jobs:
           repository: kvilios/navigator
           persist-credentials: false
           token: ${{ secrets.NAVIGATOR_TOKEN }}
-          ref: 08517bae727be530f16d09b399ea2d438278c7be
+          ref: d4db25f1c4adad7a8301bf705ac4f89c0c2ff87e
 
       - uses: actions/setup-java@v4
         with:
