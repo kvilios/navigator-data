@@ -1,0 +1,57 @@
+name: Check and import the approved Algenib tracks
+on:
+  push:
+    branches: [codex/deliver-algenib-213]
+    paths: [.github/workflows/import-algenib.yml]
+permissions:
+  contents: read
+concurrency:
+  group: prepare-navigator-algenib
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: e1e9081d3dbd62336f532849296b99c5c281278d
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 5963beb874a1622f656caffb7e58cf3d4f687e0c
+          sparse-checkout: |
+            tools/ci
+            tools/voice
+          path: staging
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 19a39661a3c0539564015f9cde853ef9a72e2cbf
+          path: recordings
+          persist-credentials: false
+      - name: Require 1688 complete receipts, verify audio, index, script and archive
+        run: |
+          set -euo pipefail
+          cp staging/tools/voice/{package_algenib.py,street_names.py} tools/voice/
+          python3 staging/tools/ci/sync_algenib.py recordings/receipt.json
+          python3 tools/voice/package_algenib.py stage --recordings recordings --pack "$RUNNER_TEMP/voice-names-spb-lo.zip"
+          cp tools/voice/names.json "$RUNNER_TEMP/names.json"
+          python3 tools/voice/street_names.py build tools/voice/streets_raw.json > "$RUNNER_TEMP/build.log"
+          cmp tools/voice/names.json "$RUNNER_TEMP/names.json"
+          git diff --exit-code --quiet -- tools/voice/names_index.json
+          python3 tools/ci/test_voice_coverage.py
+          python3 tools/ci/test_revoice_budget.py
+          python3 tools/voice/coverage.py --pack "$RUNNER_TEMP/voice-names-spb-lo.zip" > "$RUNNER_TEMP/audit.json"
+          jq -e '.distinct_available_ids == 1474 and .keys == 1527 and (.issues | all(. == 0))' "$RUNNER_TEMP/audit.json" >/dev/null
+          git add -u -- app/src/main/assets/voice
+          [[ "$(git diff --cached --name-only | wc -l)" -eq 215 ]]
+          git add -- tools/voice/phrases.json tools/voice/names.json tools/voice/street_names.py tools/voice/package_algenib.py
+          git -c user.name="Navigator CI" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Switch existing navigation prompts to Algenib and preserve reviewed readings"
+          git push origin HEAD:refs/heads/codex/import-algenib-213
+          git rev-parse HEAD
