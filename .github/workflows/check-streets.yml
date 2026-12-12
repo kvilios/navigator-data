@@ -1,0 +1,56 @@
+name: Check street name coverage for St Petersburg and Leningrad Oblast
+on:
+  push:
+    branches: [codex/street-coverage-212]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 8d1e854f9460263415193f43c9f4524848f27a1e
+      - name: Validate bundled recordings and obtain public OpenStreetMap extract
+        run: |
+          set -euo pipefail
+          python3 tools/ci/test_voice_coverage.py
+          curl -fsSL --retry 3 https://github.com/kvilios/navigator-data/releases/download/updates/voice-names-spb-lo.zip -o pack.zip
+          python3 tools/voice/coverage.py --pack pack.zip
+          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+          curl -fsSL --retry 3 -o nw.osm.pbf https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
+          osmium fileinfo -g header.option.osmosis_replication_timestamp nw.osm.pbf || true
+      - name: Extract both administrative territories
+        run: |
+          set -euo pipefail
+          osmium tags-filter nw.osm.pbf 'r/ISO3166-2=RU-SPE,RU-LEN' -o borders.osm.pbf
+          osmium export borders.osm.pbf --geometry-types=polygon -f geojson -o areas.geojson
+          python3 - <<'PY'
+          import json
+          areas=json.load(open("areas.geojson"))["features"]
+          wanted={"RU-SPE","RU-LEN"}
+          match={a["properties"]["ISO3166-2"]:a["geometry"] for a in areas if a["properties"].get("ISO3166-2") in wanted}
+          print("Administrative boundaries", sorted(match))
+          assert set(match)==wanted
+          polygons=[]
+          for g in match.values():
+              polygons.extend(g["coordinates"] if g["type"]=="MultiPolygon" else [g["coordinates"]])
+          json.dump(dict(type="Feature",properties={},geometry=dict(type="MultiPolygon", coordinates=polygons)),open("region.geojson","w"))
+          PY
+          osmium extract -p region.geojson -s complete_ways nw.osm.pbf -o spe-len.osm.pbf
+          mkdir -p voice-audit
+          python3 tools/voice/coverage.py --osm spe-len.osm.pbf --pack pack.zip --details > voice-audit/spe-len.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open("voice-audit/spe-len.json"))
+          print("PASS: named road inventory", {k:(v["total"],v["matched"],v["missing"]) for k,v in r["groups"].items()})
+          assert r["groups"]["streets"]["total"]>2000
+          PY
+          printf 'OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright\nGeofabrik Northwestern Federal District, RU-SPE and RU-LEN\n' > voice-audit/SOURCE.txt
+          osmium fileinfo -g header.option.osmosis_replication_timestamp nw.osm.pbf >> voice-audit/SOURCE.txt || true
+          git add -f -- voice-audit
+          git -c user.name="Navigator coverage" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Inventory of streets and missing pronunciations for the two regions"
+          git push origin HEAD:refs/heads/audio-output/street-inventory-212
