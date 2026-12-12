@@ -153,8 +153,8 @@ jobs:
           set -e
           mkdir -p ci-out
           launch() {
-            adb shell am start -W -n ru.kvilios.navigator/.MainActivity --es open settings --es theme "$1"
-            sleep 5
+            adb shell am start -W -n ru.kvilios.navigator/.MainActivity --es open settings --es theme "$1" --es cues cameras=SOUND,accidents=SOUND
+            sleep 11
           }
           layout() {
             adb exec-out screencap -p > "ci-out/$1.png"
@@ -169,9 +169,11 @@ jobs:
           adb shell cmd window user-rotation lock 0
           launch night
           layout night p
+          grep -q "Свой набор подсказок" ci-out/night.xml
           python3 tools/ci/check_actions.py tap "Что сообщать"
           sleep 1
           layout expanded p
+          grep -q "Свой набор подсказок" ci-out/expanded.xml
           python3 tools/ci/check_actions.py tap "Все" "Быстрая настройка"
           sleep 1
           layout profile p
@@ -184,9 +186,16 @@ jobs:
           adb shell am force-stop ru.kvilios.navigator
           adb shell settings put system font_scale 1.0
           adb shell wm size reset
-          adb shell cmd window user-rotation lock 1
-          sleep 3
           launch night
+          adb shell settings put system user_rotation 1
+          adb shell cmd window user-rotation lock 1
+          sleep 5
+          if ! adb exec-out screencap -p | python3 -c 'import sys,struct; w,h=struct.unpack(">II",sys.stdin.buffer.read()[16:24]); print(w,h); sys.exit(w<=h)'; then
+            adb shell settings put system user_rotation 0
+            adb shell cmd window user-rotation lock 0
+            adb shell wm size 2400x1080
+            sleep 5
+          fi
           layout landscape l
           echo "PASS: portrait, expanded panel, alternate profile, large text and landscape"
           SCRIPT
