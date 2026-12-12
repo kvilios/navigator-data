@@ -1,4 +1,4 @@
-name: Navigator Algenib resume 2
+name: Navigator Algenib resume 3
 on:
   push:
     branches: [codex/record-algenib-213]
@@ -20,7 +20,7 @@ jobs:
         with:
           repository: kvilios/navigator
           token: ${{ secrets.NAVIGATOR_TOKEN }}
-          ref: 062401e80a181e3811adcafcfa7ac6300733d0b3
+          ref: 21bfb62daf6117f84c71fd874044f3e7b03f0b64
       - name: Record approved existing prompts with a private receipt and a shared spending cap
         env:
           GEN_API_KEY: ${{ secrets.GEN_API_KEY }}
