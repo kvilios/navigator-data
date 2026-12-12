@@ -25,7 +25,7 @@ jobs:
       - name: Filter public geodata
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
-          curl -fL --retry 3 --connect-timeout 60 -o nw.osm.pbf https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
+          curl -4 -fsSL --retry 5 --retry-delay 7 --retry-all-errors --connect-timeout 35 --max-time 240 -o nw.osm.pbf https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
           osmium extract -b 27.6,58.4,35.8,61.4 --strategy smart -o spb-lo.osm.pbf nw.osm.pbf
       - name: Build and verify regional search
         run: |
