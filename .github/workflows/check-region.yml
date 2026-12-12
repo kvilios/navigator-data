@@ -1,0 +1,131 @@
+name: Check updated region on Android and promote verified data
+on:
+  push:
+    branches: [codex/spb-lo-20261212]
+    paths: [.github/workflows/check-region.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Require the successful region build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 90); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/48995402615" > source.json
+            test "$(jq -r '.head_sha' source.json)" = "462ba2fa3bc9d6d15ef2d247d955a0432a5d8718"
+            if [ "$(jq -r '.status' source.json)" = completed ]; then break; fi
+            sleep 20
+          done
+          test "$(jq -r '.conclusion' source.json)" = success
+      - uses: actions/download-artifact@v4
+        with:
+          name: spb-lo-staging
+          github-token: ${{ github.token }}
+          run-id: 48995402615
+      - name: Check archive, application and offline scenarios
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          unzip -tq region-spb-lo.zip
+          unzip -p region-spb-lo.zip manifest.json
+          sha256sum region-spb-lo.zip > hash.txt
+          cat hash.txt
+          gh release download updates -R kvilios/navigator-data -p navigator-209.apk -O test.apk
+          echo "a54630871c9db6efb387ce982144c140c0d5338d2e227899e611aff873f9fcc6  test.apk" | sha256sum -c
+          cat > "$RUNNER_TEMP/region.sh" <<'SCRIPT'
+          set -e
+          package=ru.kvilios.navigator
+          start() { adb shell am start -W -n "$package/.MainActivity" "$@"; }
+          nav() { adb logcat -d -s Nav:V; }
+          wait_nav() {
+            for i in $(seq 1 72); do
+              if nav | grep -aEq "$1"; then return 0; fi
+              if nav | grep -aq "region import failed"; then break; fi
+              sleep 2
+            done
+            nav | grep -aE 'region|search:|plan via' | tail -15
+            exit 1
+          }
+          adb install -r -g test.apk || adb install --no-streaming -r -g test.apk
+          adb logcat -G 16M || true
+          adb emu geo fix 30.3609 59.9311
+          adb push region-spb-lo.zip /data/local/tmp/test.zip
+          adb shell "run-as $package mkdir -p files/import"
+          adb shell "run-as $package cp /data/local/tmp/test.zip files/import/region-spb-lo.zip"
+          adb shell rm -f /data/local/tmp/test.zip
+          adb logcat -c
+          start --es sim_from 59.9311,30.3609 --ez clear true
+          wait_nav "region installed: map=true routing=true"
+          nav | grep -aE "region: offline probe passed"
+          nav | grep -aE "region installed: map=true routing=true"
+          for f in map.pmtiles routing.tar addresses.sqlite; do
+            adb shell "run-as $package test -s files/regions/spb-lo/$f"
+          done
+          adb shell svc wifi disable
+          adb shell svc data disable
+          sleep 4
+          adb shell am force-stop "$package"
+          adb logcat -c
+          start --es sim_from 59.9311,30.3609 --es sim_to 59.9886,29.7666
+          wait_nav "plan via офлайн:"
+          nav | grep -a "plan via офлайн:" | head -2
+          start --es open search --es q Выборг
+          wait_nav "search: [1-9][0-9]* results without network"
+          nav | grep -a "results without network" | head -2
+          if adb logcat -d -b crash | grep -Fq "$package"; then exit 1; fi
+          echo "PASS: offline import, map and graph, route from Saint Petersburg to Kronstadt and local search for Vyborg"
+          SCRIPT
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run scenarios
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          UI_ONLY: ''
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 3072M
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash "$RUNNER_TEMP/region.sh"
+
+
+      - name: Promote tested data to the offline archive with rollback
+        env:
+          GH_TOKEN: ${{ secrets.NAVIGATOR_TOKEN }}
+        run: |
+          set -euo pipefail
+          sha256sum -c hash.txt
+          repo=kvilios/navigator
+          asset=region-spb-lo.zip
+          prev=833585035
+          old="repos/$repo/releases/assets/$prev"
+          test "$(gh api "$old" --jq .digest)" = "sha256:40e809b52f0cb2e336b060ed62f67dab800f517e204d0621cb64a26b07637bb4"
+          test "$(gh api "$old" --jq .name)" = "$asset"
+          name="candidate-$GITHUB_RUN_ID.zip"
+          cp "$asset" "$name"
+          gh release upload data-spb-lo "$name" -R "$repo"
+          id=$(gh api "repos/$repo/releases/tags/data-spb-lo" --jq ".assets[] | select(.name==\"$name\") | .id")
+          test -n "$id"
+          target="repos/$repo/releases/assets/$id"
+          digest="sha256:$(cut -d' ' -f1 hash.txt)"
+          test "$(gh api "$target" --jq .digest)" = "$digest"
+          gh api -X PATCH "$old" -f name="region-spb-lo-2026-12-04.zip" --silent
+          if ! gh api -X PATCH "$target" -f name="$asset" --silent; then
+            gh api -X PATCH "$old" -f name="$asset" --silent
+            exit 1
+          fi
+          test "$(gh api "$target" --jq .digest)" = "$digest"
+          echo "PASS: promoted $digest"
