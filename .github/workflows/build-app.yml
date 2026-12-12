@@ -172,7 +172,7 @@ jobs:
           python3 tools/ci/check_actions.py tap "Что сообщать"
           sleep 1
           layout expanded p
-          python3 tools/ci/check_actions.py tap "Все"
+          python3 tools/ci/check_actions.py tap "Все" "Быстрая настройка"
           sleep 1
           layout profile p
           grep -q 'Быстрая настройка' ci-out/profile.xml
