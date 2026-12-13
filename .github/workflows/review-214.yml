@@ -1,4 +1,4 @@
-name: Check the additional Algenib street clips 1
+name: Check the additional Algenib street clips 2
 on:
   push:
     branches: [codex/major-roads-214]
