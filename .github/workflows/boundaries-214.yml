@@ -1,0 +1,56 @@
+name: Cross-check major road coverage using OSM administrative boundaries
+on:
+  push:
+    branches: [codex/major-roads-214]
+    paths: [.github/workflows/boundaries-214.yml]
+permissions:
+  contents: read
+concurrency:
+  group: navigator-boundaries-214
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.repository == 'kvilios/navigator-data' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 6a25b6721a0a1b723265de3d21be6f7ebbffa5fd
+      - name: Cross-check named main roads against OSM region boundaries
+        run: |
+          PYTHONPATH=tools/voice python3 - <<'PY'
+          from major_roads import *
+          import street_names as st,urllib.request,urllib.parse,time
+          s=Survey()
+          checked=set()
+          for iso in ISO:
+              q='[out:json][timeout:120];area["ISO3166-2"="'+iso+'"]->.a;way(area.a)["highway"~"^(motorway|trunk|primary|secondary|tertiary)(_link)?$"]["name"];out geom;'
+              data=urllib.parse.urlencode({"data":q}).encode()
+              for url in st.OVERPASS[1:]+st.OVERPASS[:1]:
+                  try:
+                      r=urllib.request.Request(url,data,headers={'User-Agent':'kvilios-navigator/1.0 (OSM regional coverage check)'})
+                      with urllib.request.urlopen(r,timeout=140) as response:
+                          raw=json.load(response)
+                      if not raw.get('remark') and len(raw['elements'])>800:
+                          break
+                  except Exception as e: print(type(e).__name__)
+              else: raise RuntimeError("Cannot load the named roads for "+iso)
+              for w in raw['elements']:
+                  t=w['tags']
+                  if w['id'] in checked or t.get('area')=='yes' or t.get('motorcar', t.get('motor_vehicle', t.get('access'))) in ('private','no'):
+                      continue
+                  pts=[(x['lon'],x['lat']) for x in w['geometry'] if x]
+                  if len(pts)<2:continue
+                  s.segments.append((t['name'],t['highway'],sum(metres(a,b) for a,b in zip(pts,pts[1:])),pts[len(pts)//2],t.get('ref','')))
+                  checked.add(w['id'])
+              print(iso,len(checked),flush=True)
+          result=report(s,json.loads(Path('tools/voice/names_index.json').read_text()))
+          result["boundaries"]="ISO Overpass"
+          Path('roads.json').write_text(json.dumps(result,ensure_ascii=False,separators=(',',':')))
+          PY
+          git add -f roads.json
+          git -c user.name="Navigator CI" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Verify road list by administrative boundaries"
+          git push -q origin HEAD:refs/heads/road-audit/areas-214
