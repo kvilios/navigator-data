@@ -1,4 +1,4 @@
-name: Record the missing Navigator road names 2
+name: Record the missing Navigator road names 3
 on:
   push:
     branches: [codex/major-roads-214]
@@ -20,8 +20,8 @@ jobs:
         with:
           repository: kvilios/navigator
           token: ${{ secrets.NAVIGATOR_TOKEN }}
-          ref: bcd2f3cd205ab98345dffd6efb8bb74e7dc880e2
+          ref: 923714ef4c6051fe1d0c0bb3505e7ea27ad096ec
       - name: Require only new names and retain the receipts privately
         env:
           GEN_API_KEY: ${{ secrets.GEN_API_KEY }}
-        run: python3 tools/ci/road_voice.py full
+        run: python3 tools/ci/road_voice.py resume
