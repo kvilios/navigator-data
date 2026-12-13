@@ -1,0 +1,33 @@
+name: Survey the main road network and compare with recorded street names
+on:
+  push:
+    branches: [codex/major-roads-214]
+    paths: [.github/workflows/roadnames-214.yml]
+permissions:
+  contents: read
+concurrency:
+  group: navigator-roadnames-214
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.repository == 'kvilios/navigator-data' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 6a25b6721a0a1b723265de3d21be6f7ebbffa5fd
+      - name: Load the OSM map source used for the offline region
+        run: |
+          set -euo pipefail
+          command -v osmium || (sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool)
+          curl -fsSL --retry 3 --retry-all-errors --max-time 700 -o "$RUNNER_TEMP/nw.osm.pbf" https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
+          osmium fileinfo "$RUNNER_TEMP/nw.osm.pbf"
+      - name: Check missing major road names in both regions
+        run: |
+          python3 tools/voice/major_roads.py "$RUNNER_TEMP/nw.osm.pbf" roads.json
+          git add -f roads.json
+          git -c user.name="Navigator CI" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Survey named main roads in both regions"
+          git push -q origin HEAD:refs/heads/road-audit/streets-214
