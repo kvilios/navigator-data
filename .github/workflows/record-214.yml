@@ -1,4 +1,4 @@
-name: Record the missing Navigator road names 3
+name: Record the missing Navigator road names 4
 on:
   push:
     branches: [codex/major-roads-214]
@@ -20,7 +20,7 @@ jobs:
         with:
           repository: kvilios/navigator
           token: ${{ secrets.NAVIGATOR_TOKEN }}
-          ref: 923714ef4c6051fe1d0c0bb3505e7ea27ad096ec
+          ref: 7916624a58a1076e681d07bef7214abe9bac6f2c
       - name: Require only new names and retain the receipts privately
         env:
           GEN_API_KEY: ${{ secrets.GEN_API_KEY }}
