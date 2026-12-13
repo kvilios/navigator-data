@@ -1,0 +1,226 @@
+name: Verify Lyuban voice guidance on Android 14
+on:
+  push:
+    branches: [codex/major-roads-214]
+    paths: [.github/workflows/verify-214.yml]
+permissions:
+  contents: read
+concurrency:
+  group: verify-lyuban-214
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'kvilios/navigator-data' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RECORDINGS_SHA: e855e041e8a8e39f9400d2872d576049b6676493
+    steps:
+      - name: Source (private kvilios/navigator)
+        uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: bc6b92a6cdcf8ffdcfe8f05f05f18d080b0e9af8
+          persist-credentials: false
+
+      - name: Build number (продолжаем нумерацию из manifest.json)
+        id: num
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download updates -R kvilios/navigator-data -p manifest.json -O prev_manifest.json --clobber 2>/dev/null || echo '{}' > prev_manifest.json
+          N=$(python3 -c "import json; m=json.load(open('prev_manifest.json')); print(int(m.get('app',{}).get('build',0))+1)")
+          SHA=$(git rev-parse HEAD)
+          echo "n=$N" >> "$GITHUB_OUTPUT"; echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "BUILD_NUMBER=$N" >> "$GITHUB_ENV"; echo "N=$N" >> "$GITHUB_ENV"; echo "SRC_SHA=$SHA" >> "$GITHUB_ENV"
+          echo "build $N from $SHA"
+          [[ "$N" == "214" ]]
+          gh release download updates -R kvilios/navigator-data -p navigator.apk -O "$RUNNER_TEMP/previous.apk"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Styles, glyphs + data (камеры, АЗС, парковки — готовые из navigator-data)
+        env:
+          GH_TOKEN: ${{ github.token }}   # navigator-data публичный — своим токеном
+        run: |
+          mkdir -p app/src/main/assets
+          MODE=styles python3 tools/fetch_assets.py app/src/main/assets
+          # данные собирает отдельный workflow data-refresh; здесь только скачиваем (секунды), иначе — запасная копия
+          # деревья — необязательны (нет файла — просто без деревьев)
+          # сначала через API (надёжнее CDN сразу после загрузки), потом curl с повторами, потом запасная копия из tools/fallback
+          for f in cameras.json pois.json trees.bin hazards.bin towers.json crossings.bin; do
+            rm -f "app/src/main/assets/$f"
+            gh release download updates -R kvilios/navigator-data -p "$f" -D app/src/main/assets --clobber 2>/dev/null \
+              || curl -fsSL --retry 8 --retry-delay 15 --retry-all-errors -o "app/src/main/assets/$f" "https://github.com/kvilios/navigator-data/releases/download/updates/$f" \
+              || rm -f "app/src/main/assets/$f"
+            if [ ! -s "app/src/main/assets/$f" ] && [ -s "tools/fallback/$f" ]; then cp "tools/fallback/$f" app/src/main/assets/; echo "$f: запасная копия"; fi
+            ls -l "app/src/main/assets/$f" 2>/dev/null || echo "$f: нет"
+          done
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import struct
+          data = Path("app/src/main/assets/crossings.bin").read_bytes()
+          assert data[:4] == b"XNG1" and struct.unpack_from("<I", data, 4)[0] >= 100
+          PYTHON
+          # вышки ещё не опубликованы data-refresh — собираем прямо тут (небольшой запрос) и выкладываем
+          # опасности старого формата (без id дорог) — пересобираем тут (Overpass, ~5–10 мин)
+          if ! head -c 3 app/src/main/assets/hazards.bin 2>/dev/null | grep -q HZ2 || [ "$(stat -c %s app/src/main/assets/hazards.bin 2>/dev/null || echo 0)" -lt 400000 ]; then
+            MODE=hazards timeout 1500 python3 tools/fetch_assets.py app/src/main/assets || true
+            head -c 3 app/src/main/assets/hazards.bin | grep -q HZ2 && hz_fresh=1 || echo "hazards: остался старый формат"
+          fi
+          # совсем мало данных (сбой Overpass) — запасная копия из репо
+          if [ "$(stat -c %s app/src/main/assets/hazards.bin 2>/dev/null || echo 0)" -lt 300000 ]; then
+            cp tools/fallback/hazards.bin app/src/main/assets/hazards.bin; echo "hazards: запасная копия"
+          fi
+          # старый формат (без контуров домов) — пересобираем
+          # прошлая версия не теряется: если Overpass не ответит, остаётся она (или запасная копия из репо)
+          [ -s app/src/main/assets/towers.json ] || cp tools/fallback/towers.json app/src/main/assets/towers.json
+          if ! python3 -c "import json,sys; d=json.load(open('app/src/main/assets/towers.json')); sys.exit(0 if d.get('v', 1) >= 3 else 1)" 2>/dev/null; then
+            cp app/src/main/assets/towers.json /tmp/towers_prev.json
+            for attempt in 1 2; do
+              MODE=towers timeout 900 python3 tools/fetch_assets.py app/src/main/assets || true
+              python3 -c "import json,sys; d=json.load(open('app/src/main/assets/towers.json')); sys.exit(0 if d.get('v', 1) >= 3 else 1)" 2>/dev/null && break
+              sleep 60
+            done
+            python3 -c "import json,sys; d=json.load(open('app/src/main/assets/towers.json')); sys.exit(0 if d.get('v', 1) >= 3 else 1)" 2>/dev/null \
+              || { cp /tmp/towers_prev.json app/src/main/assets/towers.json; echo "towers: Overpass недоступен — оставил прошлую версию"; }
+          fi
+          ls -l app/src/main/assets/towers.json
+          python3 - <<'PY'
+          import json, os, shutil
+          A = "app/src/main/assets"
+          def ok(name, d):
+              return len(d.get("cameras" if name == "cameras.json" else "fuel", [])) >= 1000
+          for name in ("cameras.json", "pois.json"):
+              p = os.path.join(A, name)
+              try:
+                  good = ok(name, json.load(open(p)))
+              except Exception:
+                  good = False
+              if not good:
+                  shutil.copy(os.path.join("tools/fallback", name), p)
+                  print(f"::warning::{name}: из navigator-data не подошёл — взята запасная копия")
+              d = json.load(open(p))
+              print(name, d.get("generated"), len(d.get("cameras", d.get("fuel", []))))
+          PY
+          ls -la app/src/main/assets app/src/main/assets/offline || true
+
+      - name: Camera rules (если в данных камер ещё нет правил — добавить)
+        run: |
+          python3 - <<'PY'
+          import json, sys
+          sys.path.insert(0, "tools")
+          p = "app/src/main/assets/cameras.json"
+          d = json.load(open(p))
+          if "rules" not in d:
+              from fetch_assets import CAMERA_RULES
+              d = {"generated": d.get("generated"), "source": d.get("source"), "rules": CAMERA_RULES, "cameras": d["cameras"]}
+              json.dump(d, open(p, "w"), ensure_ascii=False, separators=(",", ":"))
+              print("rules added")
+          PY
+
+      - name: Speed rules (if built)
+        env:
+          GH_TOKEN: ${{ secrets.NAVIGATOR_TOKEN }}
+        run: |
+          gh release download data-spb-lo -R kvilios/navigator -p 'speed-rules-spb-lo.bin' -D app/src/main/assets --clobber \
+            && ls -la app/src/main/assets/speed-rules-spb-lo.bin || echo "no speed rules yet"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Require immutable recording input
+        run: '[[ "$RECORDINGS_SHA" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: ${{ env.RECORDINGS_SHA }}
+          path: recordings
+          persist-credentials: false
+      - name: Install only the two approved pilot names for this pre-release test
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          jobs=json.load(open('recordings/receipt.json'))['jobs']
+          base=pathlib.Path('tools/voice')
+          index=json.loads((base/'names_index.json').read_text())
+          catalog=json.loads((base/'names.json').read_text())
+          index.update({"улица карла либкнехта":"nm_22a481abc7","загородное шоссе":"nm_d88bef4aec"})
+          for k,v in jobs.items(): catalog["phrases"][k]=v["prompt"]
+          (base/'names_index.json').write_text(json.dumps(index,ensure_ascii=False))
+          (base/'names.json').write_text(json.dumps(catalog,ensure_ascii=False))
+          PY
+      - name: Build APK
+        run: |
+          if [ -f tools/ci/test_crossings.py ]; then python3 tools/ci/test_crossings.py; fi
+          python3 tools/ci/test_voice_coverage.py
+          python3 tools/ci/test_revoice_budget.py
+          ./gradlew testDebugUnitTest assembleDebug --stacktrace
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          tests=[ET.parse(f).getroot() for f in glob.glob("app/build/test-results/testDebugUnitTest/*.xml")]
+          assert tests and any("PrioritySigns" in t.get("name") for t in tests)
+          print("PASS: unit tests",sum(int(t.get("tests")) for t in tests))
+          PY
+
+      - name: Rename APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/debug/app-debug.apk out/navigator-$N.apk
+          ls -la out
+
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: voice-names
+          path: pack
+      - name: Verify the assembled APK and the replacement ZIP
+        run: |
+          set -euo pipefail
+          ZIP=pack/voice-names-spb-lo.zip
+          python3 tools/voice/extend_pack.py --pack "$ZIP" --recordings recordings --apk "out/navigator-$N.apk"
+          bash tools/ci/lyuban/probe.sh build
+      - name: Settings tests
+        run: |
+          cat > "$RUNNER_TEMP/check.sh" <<'SCRIPT'
+          set -e
+          adb logcat -G 16M || true
+          adb shell settings put global hide_error_dialogs 1
+          adb shell settings put global anr_show_background 0
+          PYTHONPATH=tools/ci python3 - <<'PY'
+          import os, glob
+          from check_upgrade import PACKAGE, adb, install
+          assert any(adb("shell","getprop",k).strip()==b"1" for k in ("ro.boot.qemu","ro.kernel.qemu"))
+          assert b"package:" not in adb("shell","pm","list","packages",PACKAGE)
+          assert install(os.path.join(os.environ["RUNNER_TEMP"],"previous.apk"))==213
+          assert install(glob.glob("out/navigator-*.apk")[0])==214
+          print("PASS: installed 214 over published 213 on Android 14")
+          PY
+          bash tools/ci/lyuban/probe.sh play
+          SCRIPT
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run scenarios
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          UI_ONLY: ''
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 3072M
+          disk-size: 6500M
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash "$RUNNER_TEMP/check.sh"
+
