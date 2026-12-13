@@ -1,0 +1,48 @@
+name: Check the current Lyuban road signs and voice coverage inputs
+on:
+  push:
+    branches: [codex/major-roads-214]
+    paths: [.github/workflows/junctions-214.yml]
+permissions:
+  contents: read
+concurrency:
+  group: navigator-junctions-214
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.repository == 'kvilios/navigator-data' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 019cd539ef5d62a9013ac04aa20722732174207a
+      - name: Fetch released road layers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/lyuban"
+          gh release download updates -R kvilios/navigator-data -D "$RUNNER_TEMP/lyuban" -p hazards.bin -p crossings.bin -p manifest.json
+          python3 tools/ci/lyuban.py "$RUNNER_TEMP/lyuban/hazards.bin" --osm > lyuban.json
+          jq '{app, names}' "$RUNNER_TEMP/lyuban/manifest.json" > current.json
+      - name: Check available recording budget privately without ordering any clips
+        env:
+          GEN_API_KEY: ${{ secrets.GEN_API_KEY }}
+        run: |
+          PYTHONPATH=tools python3 - <<'PY'
+          from decimal import Decimal as D
+          import json, gen_assets as api
+          from pathlib import Path
+          code,raw=api.http("GET",api.BASE+"/user")
+          if code==200:
+              b=D(str(json.loads(raw)["balance"]))
+              Path("capacity.json").write_text(json.dumps({"max_affordable":max((i for i in [0,2,5,10,20,30,40,50,75,100,125,150,175,200,225,250,275,300,350,400,450,500,550,600,700,800,900,1000,1200] if i<=b),default=0)}))
+          PY
+      - name: Keep the audit on a private branch
+        run: |
+          git add -f lyuban.json current.json
+          if test -f capacity.json; then git add -f capacity.json; fi
+          git -c user.name="Navigator CI" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Verify junction controls and release inputs"
+          git push -q origin HEAD:refs/heads/road-audit/lyuban-214
