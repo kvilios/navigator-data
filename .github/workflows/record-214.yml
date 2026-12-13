@@ -1,0 +1,27 @@
+name: Record the missing Navigator road names 1
+on:
+  push:
+    branches: [codex/major-roads-214]
+    paths: [.github/workflows/record-214.yml]
+permissions:
+  contents: read
+concurrency:
+  group: navigator-record-214
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.repository == 'kvilios/navigator-data' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Audio processing
+        run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+      - uses: actions/checkout@v4
+        with:
+          repository: kvilios/navigator
+          token: ${{ secrets.NAVIGATOR_TOKEN }}
+          ref: 719255a5ac41fd885f5da706891bd1c09b809471
+      - name: Require only new names and retain the receipts privately
+        env:
+          GEN_API_KEY: ${{ secrets.GEN_API_KEY }}
+        run: python3 tools/ci/road_voice.py pilot
