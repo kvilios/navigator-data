@@ -1,0 +1,41 @@
+name: Verify public APK 218 and its Android update manifest
+on:
+  push:
+    branches: [codex/verify-release-218]
+    paths: [.github/workflows/verify-218.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Check public download and in-app download without credentials
+        env:
+          SHA: d9da50ca978df6f60a1ef52d58a58f01263564a62766b3c937eb55fc9e92a6d4
+          BASE: https://github.com/kvilios/navigator-data/releases/download/updates
+        run: |
+          set -euo pipefail
+          fetch_asset() {
+            curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 4 --max-time 60 "$BASE/$1?build=218" -o "$1"
+          }
+          fetch_asset manifest.json
+          jq -e --arg base "$BASE" '.app.build == 218 and .app.url == ($base + "/navigator.apk")' manifest.json
+          fetch_asset navigator-218.apk
+          fetch_asset navigator.apk
+          cmp navigator-218.apk navigator.apk
+          echo "$SHA  navigator-218.apk" | sha256sum --check -
+          tools=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          "$tools" verify --print-certs navigator-218.apk | tee cert.txt
+          grep -iF 'a7250616f2ad9827fa75609f604792cfc59a19620efda8fc0f28c856788dd995' cert.txt
+          "$(dirname "$tools")/aapt" dump badging navigator-218.apk > package.txt
+          grep -F "package: name='ru.kvilios.navigator' versionCode='218' versionName='0.1.218'" package.txt
+          echo "PASS: public Android update and direct download match the tested APK"
+      - name: Save verified installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: navigator-218
+          path: navigator-218.apk
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
